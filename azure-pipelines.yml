@@ -1,0 +1,87 @@
+
+# CodeAlpha DevOps Internship - Task 1
+# Continuous Integration Pipeline
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  imageName: 'codealpha-webapp'
+  imageTag: '$(Build.BuildId)'
+  containerName: 'codealpha-test'
+
+stages:
+  - stage: BuildAndTest
+    displayName: 'Build and Test Application'
+
+    jobs:
+      - job: DockerCI
+        displayName: 'Docker Continuous Integration'
+
+        steps:
+          - checkout: self
+            displayName: 'Checkout source code'
+
+          - bash: |
+              set -e
+              docker --version
+              docker info
+            displayName: 'Verify Docker environment'
+
+          - bash: |
+              set -e
+              docker build \
+                -t $(imageName):$(imageTag) .
+            displayName: 'Build Docker image'
+
+          - bash: |
+              set -e
+              docker run --rm \
+                $(imageName):$(imageTag) nginx -t
+            displayName: 'Validate Nginx configuration'
+
+          - bash: |
+              set -e
+              docker run -d \
+                --name $(containerName) \
+                -p 8080:80 \
+                $(imageName):$(imageTag)
+            displayName: 'Start test container'
+
+          - bash: |
+              set -e
+
+              curl --fail --silent --show-error \
+                --retry 10 \
+                --retry-delay 2 \
+                --retry-connrefused \
+                http://localhost:8080/health \
+                -o health-response.txt
+
+              test "$(cat health-response.txt)" = "OK"
+
+              echo "Health endpoint test passed"
+
+              curl --fail --silent --show-error \
+                http://localhost:8080/ \
+                -o response.html
+
+              grep -q "CI/CD Deployment Dashboard" response.html
+
+              echo "Website test passed"
+            displayName: 'Run automated application tests'
+
+          - bash: |
+              docker logs $(containerName) || true
+            displayName: 'Collect container logs'
+            condition: always()
+
+          - bash: |
+              docker rm -f $(containerName) || true
+            displayName: 'Cleanup test container'
+            condition: always()
