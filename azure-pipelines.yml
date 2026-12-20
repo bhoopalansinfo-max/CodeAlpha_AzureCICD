@@ -1,6 +1,5 @@
-
 # CodeAlpha DevOps Internship - Task 1
-# Continuous Integration Pipeline
+# Continuous Integration and Registry Publishing
 
 trigger:
   branches:
@@ -14,37 +13,44 @@ variables:
   imageName: 'codealpha-webapp'
   imageTag: '$(Build.BuildId)'
   containerName: 'codealpha-test'
+  acrLoginServer: 'codealphabhoopalanacr.azurecr.io'
 
 stages:
   - stage: BuildAndTest
-    displayName: 'Build and Test Application'
+    displayName: 'Build, Test and Publish Application'
 
     jobs:
       - job: DockerCI
         displayName: 'Docker Continuous Integration'
 
         steps:
+
+          # Step 1: Download source code
           - checkout: self
             displayName: 'Checkout source code'
 
+          # Step 2: Verify Docker
           - bash: |
               set -e
               docker --version
               docker info
             displayName: 'Verify Docker environment'
 
+          # Step 3: Build Docker image
           - bash: |
               set -e
               docker build \
                 -t $(imageName):$(imageTag) .
             displayName: 'Build Docker image'
 
+          # Step 4: Validate Nginx configuration
           - bash: |
               set -e
               docker run --rm \
                 $(imageName):$(imageTag) nginx -t
             displayName: 'Validate Nginx configuration'
 
+          # Step 5: Start test container
           - bash: |
               set -e
               docker run -d \
@@ -53,6 +59,7 @@ stages:
                 $(imageName):$(imageTag)
             displayName: 'Start test container'
 
+          # Step 6: Automated application testing
           - bash: |
               set -e
 
@@ -76,11 +83,33 @@ stages:
               echo "Website test passed"
             displayName: 'Run automated application tests'
 
+          # Step 7: Tag the tested image for ACR
+          - bash: |
+              set -e
+              docker tag \
+                $(imageName):$(imageTag) \
+                $(acrLoginServer)/$(imageName):$(imageTag)
+            displayName: 'Tag Docker image for ACR'
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+          # Step 8: Push image to Azure Container Registry
+          - task: Docker@2
+            displayName: 'Push Docker image to ACR'
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            inputs:
+              command: 'push'
+              containerRegistry: 'codealpha-acr-connection'
+              repository: '$(imageName)'
+              tags: |
+                $(imageTag)
+
+          # Step 9: Collect diagnostic logs
           - bash: |
               docker logs $(containerName) || true
             displayName: 'Collect container logs'
             condition: always()
 
+          # Step 10: Cleanup
           - bash: |
               docker rm -f $(containerName) || true
             displayName: 'Cleanup test container'
