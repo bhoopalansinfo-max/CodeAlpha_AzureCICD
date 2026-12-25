@@ -1,5 +1,5 @@
 # CodeAlpha DevOps Internship - Task 1
-# Continuous Integration and Registry Publishing
+# Continuous Integration and Continuous Deployment
 
 trigger:
   branches:
@@ -14,8 +14,13 @@ variables:
   imageTag: '$(Build.BuildId)'
   containerName: 'codealpha-test'
   acrLoginServer: 'codealphabhoopalanacr.azurecr.io'
+  webAppName: 'codealpha-bhoopalan'
+  webAppUrl: 'https://codealpha-bhoopalan.azurewebsites.net'
 
 stages:
+
+  # Stage 1: Continuous Integration
+
   - stage: BuildAndTest
     displayName: 'Build, Test and Publish Application'
 
@@ -25,32 +30,30 @@ stages:
 
         steps:
 
-          # Step 1: Download source code
           - checkout: self
             displayName: 'Checkout source code'
 
-          # Step 2: Verify Docker
           - bash: |
               set -e
               docker --version
               docker info
             displayName: 'Verify Docker environment'
 
-          # Step 3: Build Docker image
           - bash: |
               set -e
+              sed -i 's|</head>|<meta name="build-id" content="$(imageTag)"></head>|' index.html
+              grep -Fq 'name="build-id" content="$(imageTag)"' index.html
+
               docker build \
                 -t $(imageName):$(imageTag) .
-            displayName: 'Build Docker image'
+            displayName: 'Build versioned Docker image'
 
-          # Step 4: Validate Nginx configuration
           - bash: |
               set -e
               docker run --rm \
                 $(imageName):$(imageTag) nginx -t
             displayName: 'Validate Nginx configuration'
 
-          # Step 5: Start test container
           - bash: |
               set -e
               docker run -d \
@@ -59,7 +62,6 @@ stages:
                 $(imageName):$(imageTag)
             displayName: 'Start test container'
 
-          # Step 6: Automated application testing
           - bash: |
               set -e
 
@@ -79,11 +81,11 @@ stages:
                 -o response.html
 
               grep -q "CI/CD Deployment Dashboard" response.html
+              grep -Fq 'name="build-id" content="$(imageTag)"' response.html
 
               echo "Website test passed"
             displayName: 'Run automated application tests'
 
-          # Step 7: Tag the tested image for ACR
           - bash: |
               set -e
               docker tag \
@@ -92,7 +94,6 @@ stages:
             displayName: 'Tag Docker image for ACR'
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
 
-          # Step 8: Push image to Azure Container Registry
           - task: Docker@2
             displayName: 'Push Docker image to ACR'
             condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
@@ -103,14 +104,65 @@ stages:
               tags: |
                 $(imageTag)
 
-          # Step 9: Collect diagnostic logs
           - bash: |
               docker logs $(containerName) || true
             displayName: 'Collect container logs'
             condition: always()
 
-          # Step 10: Cleanup
           - bash: |
               docker rm -f $(containerName) || true
             displayName: 'Cleanup test container'
             condition: always()
+
+  # Stage 2: Continuous Deployment
+
+  - stage: Deploy
+    displayName: 'Deploy to Azure App Service'
+    dependsOn: BuildAndTest
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+
+    jobs:
+      - job: DeployApplication
+        displayName: 'Continuous Deployment'
+        timeoutInMinutes: 15
+
+        steps:
+
+          - checkout: none
+
+          - task: AzureWebAppContainer@1
+            displayName: 'Deploy Docker image to Azure'
+            inputs:
+              azureSubscription: 'codealpha-azure-connection'
+              appName: '$(webAppName)'
+              containers: '$(acrLoginServer)/$(imageName):$(imageTag)'
+
+          - bash: |
+              set -e
+
+              echo "Verifying deployed application..."
+
+              for attempt in {1..30}; do
+
+                if curl -fsS --max-time 10 \
+                  "$(webAppUrl)/health" -o health.txt \
+                  && grep -qx "OK" health.txt \
+                  && curl -fsS --max-time 10 \
+                  "$(webAppUrl)/?build=$(imageTag)" -o website.html \
+                  && grep -Fq "CI/CD Deployment Dashboard" website.html \
+                  && grep -Fq 'name="build-id" content="$(imageTag)"' website.html
+                then
+                  echo "Deployment verified successfully"
+                  echo "Live build: $(imageTag)"
+                  echo "Website: $(webAppUrl)"
+                  exit 0
+                fi
+
+                echo "Waiting for deployment: attempt $attempt/30"
+                sleep 10
+
+              done
+
+              echo "Deployment verification failed"
+              exit 1
+            displayName: 'Verify live website and deployed version'
